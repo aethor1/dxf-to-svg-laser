@@ -1,0 +1,568 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DXF and DWG to laser file</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wdth,wght@62..125,400..800&display=swap" rel="stylesheet">
+<style>
+:root{
+  --mat:#2E6A55; --mat-line:rgba(255,255,255,.13); --mat-line-strong:rgba(255,255,255,.28);
+  --paper:#FFFFFF; --ink:#17251F; --ink-soft:#4E5E57; --rule:#D9DED9;
+  --laser:#E8402A; --laser-dark:#B92D1B; --birch:#EAD7B2; --birch-edge:#D4BC8F; --warn:#FFF1C9; --warn-ink:#6A4D00;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--paper);color:var(--ink);font-family:Archivo,system-ui,sans-serif;font-size:16px;line-height:1.45}
+button,select,input{font:inherit;color:inherit}
+:focus-visible{outline:3px solid var(--laser);outline-offset:2px}
+.wrap{max-width:1180px;margin:0 auto;padding:12px 16px 24px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:14px}
+h1{font-stretch:125%;font-weight:800;font-size:clamp(26px,4vw,40px);line-height:1.05;margin:0;letter-spacing:-.01em}
+.tag{color:var(--ink-soft);margin:0;max-width:44ch}
+
+/* cutting mat */
+.mat{position:relative;background-color:var(--mat);border-radius:14px;color:#fff;overflow:hidden;
+  background-image:
+    linear-gradient(var(--mat-line-strong) 1px,transparent 1px),linear-gradient(90deg,var(--mat-line-strong) 1px,transparent 1px),
+    linear-gradient(var(--mat-line) 1px,transparent 1px),linear-gradient(90deg,var(--mat-line) 1px,transparent 1px);
+  background-size:100px 100px,100px 100px,20px 20px,20px 20px;background-position:-1px -1px}
+.mat::before,.mat::after{content:"";position:absolute;pointer-events:none}
+.mat::before{left:0;right:0;top:0;height:12px;background:repeating-linear-gradient(90deg,rgba(255,255,255,.55) 0 1px,transparent 1px 10px)}
+.mat::after{top:0;bottom:0;left:0;width:12px;background:repeating-linear-gradient(180deg,rgba(255,255,255,.55) 0 1px,transparent 1px 10px)}
+.drop{display:grid;place-items:center;text-align:center;min-height:340px;padding:48px 24px;cursor:pointer;transition:background-color .15s}
+.drop strong{display:block;font-stretch:112%;font-weight:750;font-size:clamp(22px,3.2vw,32px);line-height:1.15}
+.drop p{margin:10px 0 18px;color:rgba(255,255,255,.82)}
+.cutline{display:inline-block;border:2px dashed rgba(255,255,255,.75);border-radius:10px;padding:22px 26px;max-width:560px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;border:0;border-radius:8px;padding:11px 18px;font-weight:650;cursor:pointer;text-decoration:none}
+.btn-laser{background:var(--laser);color:#fff}
+.btn-laser:hover{background:var(--laser-dark)}
+.btn:disabled{opacity:.4;cursor:not-allowed}
+.btn-light{background:#fff;color:var(--ink)}
+.btn-quiet{background:transparent;border:1.5px solid var(--rule);color:var(--ink)}
+.btn-quiet:hover{border-color:var(--ink-soft)}
+.fine{font-size:13px;color:rgba(255,255,255,.7);margin-top:14px}
+
+/* results */
+#result{display:none}
+.files{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;align-items:center}
+.chip{border:1.5px solid var(--rule);background:#fff;border-radius:999px;padding:6px 12px;cursor:pointer;font-size:14px;max-width:260px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chip[aria-current="true"]{border-color:var(--ink);background:var(--ink);color:#fff}
+.chip.add{border-style:dashed;color:var(--ink-soft)}
+.chip.bad{border-color:var(--laser);color:var(--laser-dark)}
+.panes{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.pane{display:flex;flex-direction:column;min-width:0}
+.pane h2{font-size:15px;font-weight:700;margin:0 0 6px;display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+.pane h2 span{font-weight:450;color:var(--ink-soft);font-size:13px}
+.view{position:relative;height:380px;border-radius:12px;overflow:hidden;touch-action:none;cursor:grab}
+.view:active{cursor:grabbing}
+.view svg{position:absolute;inset:0;width:100%;height:100%}
+.view.in{background:var(--mat)}
+.view.out{background:var(--birch);box-shadow:inset 0 0 0 1px var(--birch-edge)}
+.view .hint{position:absolute;right:8px;bottom:8px;font-size:12px;padding:3px 8px;border-radius:6px;background:rgba(0,0,0,.35);color:#fff;pointer-events:none}
+.view.out .hint{background:rgba(70,45,0,.4)}
+.fitbtn{position:absolute;left:8px;bottom:8px;font-size:12px;padding:4px 9px;border-radius:6px;border:0;background:rgba(255,255,255,.88);cursor:pointer}
+.bar{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px;margin-top:14px;align-items:start}
+.box{border:1.5px solid var(--rule);border-radius:12px;padding:14px 16px;background:#fff}
+.size{font-stretch:110%;font-weight:750;font-size:26px;line-height:1.1}
+.size small{display:block;font-stretch:100%;font-weight:450;font-size:14px;color:var(--ink-soft);margin-top:4px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:12px}
+label.sel{display:flex;gap:8px;align-items:center;font-size:14px}
+select{border:1.5px solid var(--rule);border-radius:8px;padding:6px 8px;background:#fff}
+.warn{background:var(--warn);color:var(--warn-ink);border-radius:8px;padding:8px 10px;font-size:14px;margin-top:10px}
+.note{font-size:13px;color:var(--ink-soft);margin-top:10px}
+.layers{max-height:170px;overflow:auto;margin:6px 0 0;padding:0;list-style:none;display:grid;grid-template-columns:1fr 1fr;column-gap:14px}
+.layers li{font-size:14px;min-width:0}
+.layers label{display:flex;gap:8px;align-items:center;padding:3px 0;cursor:pointer}
+.sw{width:12px;height:12px;border-radius:3px;flex:none;box-shadow:inset 0 0 0 1px rgba(0,0,0,.2)}
+.layers label span:nth-child(3){min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.layers .n{color:var(--ink-soft);font-size:12px;margin-left:auto}
+.boxhead{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+.boxhead h3{margin:0;font-size:15px}
+.linkish{background:none;border:0;padding:0;color:var(--ink-soft);text-decoration:underline;cursor:pointer;font-size:13px}
+.dl{margin-top:14px;display:flex;gap:10px;flex-wrap:wrap}
+.dl .btn-laser{font-size:17px;padding:13px 22px}
+#status{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--ink);color:#fff;padding:10px 16px;border-radius:10px;font-size:14px;display:none;z-index:9;max-width:calc(100% - 32px)}
+textarea.copy{position:fixed;left:-9999px}
+.tools{display:flex;gap:8px 12px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin:0 0 8px}
+.seg{display:inline-flex;border:1.5px solid var(--rule);border-radius:9px;padding:2px;background:#fff;gap:2px}
+.seg button{border:0;background:transparent;border-radius:6px;padding:5px 11px;font-size:14px;font-weight:620;cursor:pointer;display:inline-flex;gap:7px;align-items:center}
+.seg button:hover{background:#EEF1EE}
+.seg button[aria-pressed="true"]{background:var(--ink);color:#fff}
+.key{display:inline-block;width:14px;height:10px;border-radius:2px;background:#141414;box-shadow:0 0 0 1px rgba(255,255,255,.6)}
+.key.v{background:none;box-shadow:none;height:0;border-top:2px solid var(--laser)}
+.key.m{background:none;box-shadow:none;width:auto;height:auto;font-size:13px;line-height:1}
+.view.out.pick{cursor:crosshair}
+.view.out.pick.onobj{cursor:pointer}
+.lab{font-size:14px}
+#dropfx{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:rgba(23,37,31,.64);opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
+#dropfx.on{opacity:1;visibility:visible}
+#dropfx svg{position:absolute;inset:0;width:100%;height:100%}
+#dropfx .ants{fill:none;stroke:rgba(255,255,255,.8);stroke-width:2;stroke-dasharray:12 9;animation:ants .9s linear infinite}
+#dropfx .kerf{fill:none;stroke:rgba(255,190,170,.9);stroke-width:2;stroke-dasharray:100 100;animation:kerf 2.4s linear infinite}
+#dropfx .beam{fill:none;stroke:#fff;stroke-width:5;stroke-linecap:round;stroke-dasharray:.6 99.4;filter:drop-shadow(0 0 4px #FF5A3C) drop-shadow(0 0 12px #FF3B1F) drop-shadow(0 0 22px #E8402A);animation:beam 2.4s linear infinite}
+@keyframes ants{to{stroke-dashoffset:-21}}
+@keyframes beam{from{stroke-dashoffset:.6}to{stroke-dashoffset:-99.4}}
+@keyframes kerf{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+.dropmsg{position:relative;text-align:center;color:#fff;padding:0 24px;transform:translateY(8px) scale(.97);transition:transform .25s cubic-bezier(.2,.8,.2,1)}
+#dropfx.on .dropmsg{transform:none}
+.dropmsg strong{display:block;font-stretch:120%;font-weight:800;font-size:clamp(30px,5.5vw,56px);line-height:1.05}
+.dropmsg span{display:block;margin-top:8px;color:rgba(255,255,255,.82)}
+#dropfx.bad .beam,#dropfx.bad .kerf{display:none}
+#dropfx.bad .ants{stroke:rgba(255,255,255,.35);animation:none}
+@media (max-width:760px){
+  .panes,.bar{grid-template-columns:1fr}
+  .view{height:300px}
+  .layers{grid-template-columns:1fr}
+  .drop{min-height:260px}
+}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}#dropfx .ants,#dropfx .beam,#dropfx .kerf{animation:none}#dropfx .beam{display:none}#dropfx .kerf{stroke-dasharray:none}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <section id="start" class="mat">
+    <div class="drop" id="drop" tabindex="0" role="button" aria-label="Choose DXF or DWG files">
+      <div class="cutline">
+        <strong>Drop your DXF or DWG here</strong>
+        <p>or pick files from your computer. You can do several at once.</p>
+        <span class="btn btn-light">Choose files</span>
+        <div class="fine">Works with SolidWorks, Onshape, Fusion, AutoCAD, Inventor and Illustrator exports.</div>
+      </div>
+    </div>
+    <input type="file" id="pick" accept=".dxf,.dwg" multiple hidden>
+  </section>
+
+  <section id="result">
+    <div class="files" id="files"></div>
+    <div class="panes">
+      <div class="pane">
+        <h2>Your drawing <span id="inMeta"></span></h2>
+        <div class="view in" id="vin"><button class="fitbtn" data-fit="vin">Fit</button><span class="hint">Scroll to zoom, drag to move</span></div>
+      </div>
+      <div class="pane">
+        <h2>Laser file <span id="outMeta"></span></h2>
+        <div class="tools">
+          <div class="seg" id="mode" role="group" aria-label="What clicking does">
+            <button data-mode="raster" aria-pressed="true"><span class="key"></span>Raster</button>
+            <button data-mode="vector" aria-pressed="false"><span class="key v"></span>Vector</button>
+            <button data-mode="move" aria-pressed="false"><span class="key m" aria-hidden="true">&#10021;</span>Move</button>
+          </div>
+          <button class="linkish" id="allVec">Make everything vector</button>
+        </div>
+        <div class="view out pick" id="vout"><button class="fitbtn" data-fit="vout">Fit</button><span class="hint" id="outHint">Click a part, or drag a box around several</span></div>
+      </div>
+    </div>
+    <div class="bar">
+      <div class="box">
+        <div class="size" id="size"></div>
+        <div class="row">
+          <label class="sel">Drawing units
+            <select id="unit">
+              <option value="mm">millimeters</option><option value="cm">centimeters</option><option value="m">meters</option>
+              <option value="in">inches</option><option value="ft">feet</option>
+            </select>
+          </label>
+          <label class="sel"><input type="checkbox" id="keepCol"> Keep the drawing's colors on vector lines</label>
+        </div>
+        <div id="unitWarn" class="warn" hidden></div>
+        <div id="skipped" class="note" hidden></div>
+        <div class="row">
+          <span class="lab">Raster resolution</span>
+          <div class="seg" id="dpi" role="group" aria-label="Raster resolution in DPI">
+            <button data-dpi="250" aria-pressed="false">250</button><button data-dpi="500" aria-pressed="true">500</button><button data-dpi="1000" aria-pressed="false">1000</button>
+          </div>
+          <span class="lab">DPI</span>
+        </div>
+        <div class="note" id="dpiNote">Set the same resolution in Retina Engrave's raster settings.</div>
+        <div class="dl">
+          <button class="btn btn-laser" id="download">Download PDF</button>
+          <button class="btn btn-quiet" id="openTab">Open PDF in new tab</button>
+          <button class="btn btn-quiet" id="svgBtn" title="Everything as vector lines, nothing rastered">Download SVG (all vector)</button>
+        </div>
+      </div>
+      <div class="box">
+        <div class="boxhead"><h3>Layers</h3><span><button class="linkish" id="allOn">Show all</button></span></div>
+        <div class="note" style="margin-top:4px">Untick a layer to leave it out of the laser file, like dimensions or a title block.</div>
+        <ul class="layers" id="layers"></ul>
+      </div>
+    </div>
+  </section>
+</div>
+<div id="status" role="status" aria-live="polite"></div>
+<div id="dropfx" aria-hidden="true">
+  <svg><rect class="ants"/><rect class="kerf" pathLength="100"/><rect class="beam" pathLength="100"/></svg>
+  <div class="dropmsg"><strong>Drop to convert</strong><span>DXF or DWG, as many as you like</span></div>
+</div>
+<script>
+/*__CORE__*/
+</script>
+<script>
+(function(){
+'use strict';
+const C = window.CAD2SVG;
+const $ = id => document.getElementById(id);
+const files = []; let cur = -1;
+const LIBREDWG = 'https://cdn.jsdelivr.net/npm/@mlightcad/libredwg-web@0.9.6/';
+let dwgLib = null;
+
+function status(msg, ms){ const s=$('status'); if(!msg){s.style.display='none';return;} s.textContent=msg; s.style.display='block'; clearTimeout(status.t); if(ms) status.t=setTimeout(()=>s.style.display='none',ms); }
+const tick = () => new Promise(r => setTimeout(r, 20));
+
+async function loadDwg(){
+  if (dwgLib) return dwgLib;
+  status('Loading the DWG reader (about 8 MB, only the first time)...');
+  const m = await import(LIBREDWG + 'dist/libredwg-web.js');
+  dwgLib = await m.LibreDwg.create(LIBREDWG + 'wasm');
+  return dwgLib;
+}
+async function dwgToDxfText(buf){
+  const lib = await loadDwg();
+  const w = lib.wasmInstance;
+  w.FS.writeFile('in.dwg', new Uint8Array(buf));
+  let err = 0;
+  try { err = w.dwg_write_dxf('in.dwg', 'out.dxf'); } catch(e){ err = 999; }
+  let out = null;
+  try { out = w.FS.readFile('out.dxf'); } catch(e){}
+  try { w.FS.unlink('in.dwg'); } catch(e){}
+  try { w.FS.unlink('out.dxf'); } catch(e){}
+  if (!out || !out.length || err >= 128) throw new Error('This DWG could not be read. Open it in your CAD program, use Save As / Export to DXF, and drop the DXF here instead.');
+  return decode(out);
+}
+function decode(bytes){
+  const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  try { return new TextDecoder('utf-8',{fatal:true}).decode(u8); } catch(e){ return new TextDecoder('windows-1252').decode(u8); }
+}
+
+async function handle(list){
+  list = Array.from(list).filter(f => /\.(dxf|dwg)$/i.test(f.name));
+  if (!list.length){ status('Those aren\'t DXF or DWG files. Pick a file that ends in .dxf or .dwg.', 5000); return; }
+  for (const f of list){
+    status('Reading ' + f.name + '...'); await tick();
+    const item = { name: f.name, base: f.name.replace(/\.(dxf|dwg)$/i,'') };
+    try {
+      const buf = await f.arrayBuffer();
+      const text = /\.dwg$/i.test(f.name) ? await dwgToDxfText(buf) : decode(buf);
+      status('Converting ' + f.name + '...'); await tick();
+      item.doc = C.parseDXF(text);
+      item.hidden = {};
+      const all = C.extract(item.doc, {});
+      const bb = C.bbox(all.shapes);
+      if (!bb) throw new Error('No drawing found in this file. It might be empty, or only contain 3D solids.');
+      const g = C.guessUnits(item.doc, bb);
+      item.unit = g.unit; item.unitSource = g.source;
+      for (const L of Object.values(all.layers)) item.hidden[L.name] = L.defaultHidden;
+    } catch (e) { item.error = e.message || String(e); }
+    files.push(item);
+  }
+  status('');
+  select(files.length - list.length);
+}
+
+let mode = 'raster', dpi = 500;
+const NS = 'http://www.w3.org/2000/svg';
+const RED = '#ff0000';
+function vecColor(sh){
+  if (!$('keepCol').checked) return RED;
+  const c = sh.color.toLowerCase(), n = parseInt(c.slice(1), 16), r = n >> 16 & 255, g = n >> 8 & 255, b = n & 255;
+  // black, white and greys would get picked up by the raster pass, so they become red
+  if (Math.max(r, g, b) - Math.min(r, g, b) < 40) return RED;
+  return c;
+}
+
+const allFill = o => o.shapes.length && o.shapes.every(sh => sh.fill);
+function render(keepView){
+  const it = files[cur];
+  $('start').style.display = 'none'; $('result').style.display = 'block';
+  drawChips();
+  const btns = ['download','openTab','svgBtn'];
+  if (it.error){
+    $('vin').querySelector('svg')?.remove(); $('vout').querySelector('svg')?.remove();
+    document.querySelector('.panes').style.display = 'none';
+    btns.forEach(b => $(b).disabled = true);
+    $('size').textContent = 'Couldn\'t convert ' + it.name;
+    $('unitWarn').hidden = false; $('unitWarn').textContent = it.error;
+    $('skipped').hidden = true; $('layers').innerHTML = ''; $('inMeta').textContent = $('outMeta').textContent = '';
+    return;
+  }
+  document.querySelector('.panes').style.display = '';
+  const inRes = C.extract(it.doc, { hiddenLayers: Object.fromEntries(Object.keys(it.hidden).map(k => [k, false])) });
+  const outRes = C.extract(it.doc, { hiddenLayers: it.hidden });
+  it.inRes = inRes; it.outRes = outRes;
+  it.L = C.layout(outRes, it.unit);
+  if (!it.raster) it.raster = new Set(it.L ? it.L.objs.filter(allFill).map(o => o.id) : []); // solid hatches start as raster
+  btns.forEach(b => $(b).disabled = !it.L);
+  showSVG('vin', inRes, it, true);
+  showLaser(!!keepView);
+  if (it.L){
+    const w = it.L.W, h = it.L.H;
+    $('size').innerHTML = ''; $('size').append(w.toFixed(3) + ' × ' + h.toFixed(3) + ' in');
+    const sm = document.createElement('small'); sm.textContent = 'Size when cut (' + (w*25.4).toFixed(1) + ' × ' + (h*25.4).toFixed(1) + ' mm)'; $('size').append(sm);
+  } else $('size').textContent = 'Nothing left to cut. Turn some layers back on.';
+  $('unit').value = it.unit;
+  const uw = $('unitWarn');
+  if (it.unitSource === 'guess'){ uw.hidden = false; uw.textContent = 'This file doesn\'t say what units it uses, so this is a best guess. Check that the size above matches your part. If it\'s way off, change the drawing units.'; }
+  else uw.hidden = true;
+  const sk = Object.entries(inRes.skipped);
+  $('skipped').hidden = !sk.length;
+  $('skipped').textContent = sk.length ? 'Left out because they can\'t be converted: ' + sk.map(([k,v]) => v + ' × ' + k).join(', ') + '.' : '';
+  $('inMeta').textContent = inRes.count.toLocaleString() + ' objects';
+  drawLayers();
+}
+
+function showSVG(id, res, it, isInput){
+  const box = $(id); box.querySelector('svg')?.remove();
+  const r = C.toSVG(res, { unit: it.unit });
+  if (!r) return;
+  const div = document.createElement('div'); div.innerHTML = r.svg.replace(/^<\?xml[^>]*>\s*/,'');
+  const svg = div.querySelector('svg');
+  svg.removeAttribute('width'); svg.removeAttribute('height');
+  svg.setAttribute('preserveAspectRatio','xMidYMid meet');
+  const vb = svg.getAttribute('viewBox').split(' ').map(Number);
+  const pad = Math.max(vb[2], vb[3]) * 0.04;
+  svg._home = [vb[0]-pad, vb[1]-pad, vb[2]+2*pad, vb[3]+2*pad];
+  svg.setAttribute('viewBox', svg._home.join(' '));
+  const st = document.createElementNS(NS,'style');
+  st.textContent = '#vin path[stroke]{vector-effect:non-scaling-stroke;stroke-width:1.15px}#vin path[stroke="#000000"]{stroke:#fff}#vin path[fill="#000000"]{fill:#fff}';
+  svg.prepend(st);
+  for (const g of svg.querySelectorAll('g')) {
+    const lab = g.getAttribute('inkscape:label');
+    if (lab && it.hidden[lab]) g.setAttribute('opacity','0.28');
+  }
+  box.prepend(svg);
+  attachZoom(box, svg, false);
+}
+
+// Laser preview: black = raster (filled where shapes close), red = vector hairlines. Same geometry the PDF uses.
+function showLaser(keep){
+  const it = files[cur], box = $('vout'), old = box.querySelector('svg'), L = it.L;
+  if (!L){ old?.remove(); $('outMeta').textContent = ''; return; }
+  const rg = C.rasterGeom(L, it.raster);
+  const byCol = new Map();
+  let nr = 0, nv = 0;
+  for (const o of L.objs){
+    if (it.raster.has(o.id)){ nr++; continue; }
+    nv++;
+    for (const sh of o.shapes){ const c = vecColor(sh); if (!byCol.has(c)) byCol.set(c, []); byCol.get(c).push(...(sh.fill ? sh.subs.map(s => Object.assign({}, s, { closed: true })) : sh.lines)); }
+  }
+  const strokes = C.pathD(rg.strokes.map(s => Object.assign({}, s, { closed: false })));
+  let s = `<svg xmlns="${NS}" viewBox="0 0 ${L.W} ${L.H}" preserveAspectRatio="xMidYMid meet"><style>`
+    + '#vout .hl{vector-effect:non-scaling-stroke;fill:none}#vout .v{stroke-width:1.15px}'
+    + '#vout .hov{stroke:#2E6A55;stroke-opacity:.6;stroke-width:7px;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}'
+    + '#vout .box{fill:rgba(46,106,85,.13);stroke:#2E6A55;stroke-width:1.5px;stroke-dasharray:5 4;vector-effect:non-scaling-stroke}</style>'
+    + `<path fill="#141414" fill-rule="evenodd" d="${C.pathD(rg.fills)}"/>`
+    + `<path fill="none" stroke="#141414" stroke-width="${rg.lineW}" stroke-linecap="round" stroke-linejoin="round" d="${strokes}"/>`
+    + `<path class="hl" stroke="#141414" stroke-width="1px" d="${strokes}"/>`;
+  for (const [c, subs] of byCol) s += `<path class="hl v" stroke="${c}" d="${C.pathD(subs)}"/>`;
+  s += '<path class="hl hov" d=""/><rect class="box" visibility="hidden"/></svg>';
+  const div = document.createElement('div'); div.innerHTML = s;
+  const svg = div.firstChild;
+  const pad = Math.max(L.W, L.H) * 0.04;
+  svg._home = [-pad, -pad, L.W + 2*pad, L.H + 2*pad];
+  svg.setAttribute('viewBox', (keep && old ? old.getAttribute('viewBox') : svg._home.join(' ')));
+  old?.remove(); box.prepend(svg);
+  attachZoom(box, svg, true);
+  box._z.hover = null; box.classList.remove('onobj');
+  $('outMeta').textContent = nr ? nr.toLocaleString() + ' raster, ' + nv.toLocaleString() + ' vector' : nv.toLocaleString() + ' objects, all vector';
+  $('dpiNote').textContent = nr ? 'Set the same resolution in Retina Engrave\'s raster settings.' : 'Only matters once something is marked raster.';
+}
+
+// geometry helpers for picking (drawing coords = inches, y down)
+function segDist(p, a, b){
+  const dx = b[0]-a[0], dy = b[1]-a[1], l = dx*dx + dy*dy;
+  let t = l ? ((p[0]-a[0])*dx + (p[1]-a[1])*dy) / l : 0; t = Math.max(0, Math.min(1, t));
+  return Math.hypot(p[0] - a[0] - t*dx, p[1] - a[1] - t*dy);
+}
+function inside(p, polys){
+  let c = false;
+  for (const P of polys) for (let i = 0, j = P.length - 1; i < P.length; j = i++)
+    if ((P[i][1] > p[1]) !== (P[j][1] > p[1]) && p[0] < (P[j][0]-P[i][0]) * (p[1]-P[i][1]) / (P[j][1]-P[i][1]) + P[i][0]) c = !c;
+  return c;
+}
+function hitTest(p, tol){
+  const it = files[cur], L = it.L; let best = null, bd = tol, inObj = null, ia = Infinity;
+  for (const o of L.objs){
+    if (p[0] < o.x0-tol || p[0] > o.x1+tol || p[1] < o.y0-tol || p[1] > o.y1+tol) continue;
+    for (const P of o.polys) for (let i = 1; i < P.length; i++){ const d = segDist(p, P[i-1], P[i]); if (d < bd){ bd = d; best = o; } }
+    if ((it.raster.has(o.id) || allFill(o)) && o.closedPolys.length && inside(p, o.closedPolys)){ const a = (o.x1-o.x0)*(o.y1-o.y0); if (a < ia){ ia = a; inObj = o; } }
+  }
+  return best || inObj;
+}
+function objD(o){ return C.pathD([].concat(...o.shapes.map(sh => sh.fill ? sh.subs : sh.lines))); }
+function setRaster(ids, on){
+  const it = files[cur]; let changed = false;
+  for (const id of ids){ if (on !== it.raster.has(id)){ on ? it.raster.add(id) : it.raster.delete(id); changed = true; } }
+  if (changed) showLaser(true);
+}
+
+function attachZoom(box, svg, pick){
+  if (box._z) { box._z.svg = svg; return; }
+  const z = box._z = { svg };
+  const pt = (e) => { const r = box.getBoundingClientRect(); return [(e.clientX - r.left)/r.width, (e.clientY - r.top)/r.height]; };
+  const getVB = () => z.svg.getAttribute('viewBox').split(' ').map(Number);
+  const realVB = () => { // account for meet letterboxing
+    const vb = getVB(), r = box.getBoundingClientRect(), s = Math.max(vb[2]/r.width, vb[3]/r.height);
+    return [vb[0] + vb[2]/2 - r.width*s/2, vb[1] + vb[3]/2 - r.height*s/2, r.width*s, r.height*s];
+  };
+  const toDoc = (e, v) => { const [fx, fy] = pt(e); v = v || realVB(); return [v[0] + fx*v[2], v[1] + fy*v[3]]; };
+  const tolFor = v => 7 * v[2] / box.getBoundingClientRect().width;
+  box.addEventListener('wheel', e => {
+    e.preventDefault();
+    const [fx, fy] = pt(e), v = realVB(), k = Math.exp(e.deltaY * 0.0015);
+    const nx = v[0] + fx*v[2]*(1-k), ny = v[1] + fy*v[3]*(1-k);
+    z.svg.setAttribute('viewBox', [nx, ny, v[2]*k, v[3]*k].join(' '));
+  }, { passive: false });
+  const hov = () => z.svg.querySelector('.hov'), rect = () => z.svg.querySelector('.box');
+  const clearHover = () => { if (pick){ hov()?.setAttribute('d', ''); box.classList.remove('onobj'); z.hover = null; } };
+  let drag = null;
+  box.addEventListener('pointerdown', e => {
+    if (e.target.closest('button')) return;
+    const pan = !pick || mode === 'move' || e.button === 1 || e.button === 2;
+    drag = { x: e.clientX, y: e.clientY, v: realVB(), pan, moved: false };
+    box.setPointerCapture(e.pointerId);
+    if (pick) clearHover();
+  });
+  box.addEventListener('pointermove', e => {
+    if (!drag){
+      if (!pick || mode === 'move' || !files[cur].L) return;
+      const v = realVB(), o = hitTest(toDoc(e, v), tolFor(v));
+      if (o !== z.hover){ z.hover = o; hov().setAttribute('d', o ? objD(o) : ''); box.classList.toggle('onobj', !!o); }
+      return;
+    }
+    if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
+    const r = box.getBoundingClientRect();
+    if (drag.pan){
+      const dx = (e.clientX - drag.x) / r.width * drag.v[2], dy = (e.clientY - drag.y) / r.height * drag.v[3];
+      z.svg.setAttribute('viewBox', [drag.v[0]-dx, drag.v[1]-dy, drag.v[2], drag.v[3]].join(' '));
+      return;
+    }
+    if (drag.moved){
+      const a = toDoc({ clientX: drag.x, clientY: drag.y }, drag.v), b = toDoc(e, drag.v), R = rect();
+      R.setAttribute('x', Math.min(a[0], b[0])); R.setAttribute('y', Math.min(a[1], b[1]));
+      R.setAttribute('width', Math.abs(a[0]-b[0])); R.setAttribute('height', Math.abs(a[1]-b[1]));
+      R.setAttribute('visibility', 'visible');
+    }
+  });
+  box.addEventListener('pointerup', e => {
+    const d = drag; drag = null;
+    if (!d || d.pan || !files[cur].L) return;
+    rect()?.setAttribute('visibility', 'hidden');
+    const want = mode === 'raster';
+    if (d.moved){ // box: everything fully inside gets the current mode
+      const a = toDoc({ clientX: d.x, clientY: d.y }, d.v), b = toDoc(e, d.v);
+      const x0 = Math.min(a[0], b[0]), x1 = Math.max(a[0], b[0]), y0 = Math.min(a[1], b[1]), y1 = Math.max(a[1], b[1]);
+      const ids = files[cur].L.objs.filter(o => o.x0 >= x0 && o.x1 <= x1 && o.y0 >= y0 && o.y1 <= y1).map(o => o.id);
+      if (ids.length) setRaster(ids, want); else status('Nothing fully inside that box. Drag it around the whole part.', 3000);
+    } else { // click: toggle that part between raster and vector
+      const v = d.v, o = hitTest(toDoc(e, v), tolFor(v));
+      if (o){
+        setRaster([o.id], !files[cur].raster.has(o.id));
+        z.hover = o; hov().setAttribute('d', objD(o)); box.classList.add('onobj');
+      }
+    }
+  });
+  box.addEventListener('pointerleave', () => { if (!drag) clearHover(); });
+  if (pick) box.addEventListener('contextmenu', e => e.preventDefault());
+  else box.addEventListener('dblclick', () => z.svg.setAttribute('viewBox', z.svg._home.join(' ')));
+}
+document.querySelectorAll('[data-fit]').forEach(b => b.onclick = () => { const s = $(b.dataset.fit).querySelector('svg'); if (s) s.setAttribute('viewBox', s._home.join(' ')); });
+
+function pressSeg(group, btn){ group.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false')); }
+$('mode').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  mode = b.dataset.mode; pressSeg($('mode'), b);
+  $('vout').classList.toggle('pick', mode !== 'move');
+  $('outHint').textContent = mode === 'move' ? 'Drag to move, scroll to zoom' : 'Click a part, or drag a box around several';
+};
+$('dpi').onclick = e => { const b = e.target.closest('button'); if (!b) return; dpi = +b.dataset.dpi; pressSeg($('dpi'), b); };
+$('allVec').onclick = () => { const it = files[cur]; if (it.raster && it.raster.size){ it.raster.clear(); showLaser(true); } };
+
+function drawChips(){
+  const el = $('files'); el.innerHTML = '';
+  files.forEach((f, i) => {
+    const b = document.createElement('button'); b.className = 'chip' + (f.error ? ' bad' : ''); b.textContent = f.name;
+    b.setAttribute('aria-current', i === cur ? 'true' : 'false'); b.onclick = () => select(i); el.append(b);
+  });
+  const add = document.createElement('button'); add.className = 'chip add'; add.textContent = '+ Add more files'; add.onclick = () => $('pick').click(); el.append(add);
+}
+function drawLayers(){
+  const it = files[cur], ul = $('layers'); ul.innerHTML = '';
+  const L = Object.values(it.inRes.layers).filter(l => l.count > 0).sort((a,b) => b.count - a.count);
+  for (const l of L){
+    const li = document.createElement('li'), lab = document.createElement('label'), cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = !it.hidden[l.name];
+    cb.onchange = () => { it.hidden[l.name] = !cb.checked; render(true); };
+    const sw = document.createElement('span'); sw.className = 'sw'; sw.style.background = l.color.toLowerCase() === '#ffffff' ? '#000' : l.color;
+    const nm = document.createElement('span'); nm.textContent = l.name;
+    const n = document.createElement('span'); n.className = 'n'; n.textContent = l.count;
+    lab.append(cb, sw, nm, n); li.append(lab); ul.append(li);
+  }
+}
+function select(i){ cur = Math.max(0, Math.min(files.length - 1, i)); render(); }
+
+$('unit').onchange = () => { const it = files[cur]; it.unit = $('unit').value; it.unitSource = 'user'; render(); };
+$('keepCol').onchange = () => showLaser(true);
+$('allOn').onclick = () => { const it = files[cur]; for (const k in it.hidden) it.hidden[k] = false; render(true); };
+
+async function makePDF(){
+  const it = files[cur];
+  status(it.raster.size ? 'Rastering at ' + dpi + ' DPI...' : 'Building the PDF...'); await tick();
+  const r = await C.toPDF(it.L, { raster: it.raster, dpi, color: vecColor, title: it.base });
+  status('');
+  return new Blob([r.bytes], { type: 'application/pdf' });
+}
+function save(b, name){
+  const a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = name;
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+$('download').onclick = async () => {
+  const it = files[cur]; if (!it.L) return;
+  try { save(await makePDF(), it.base + '.pdf'); status('Downloaded ' + it.base + '.pdf', 3500); }
+  catch (e) { status(e.message || 'Couldn\'t build the PDF.', 6000); }
+};
+$('openTab').onclick = async () => {
+  const it = files[cur]; if (!it.L) return;
+  const w = window.open('', '_blank'); // open now so the browser doesn't block it
+  try { const b = await makePDF(); if (w) w.location.href = URL.createObjectURL(b); else status('Your browser blocked the new tab. Use Download PDF instead.', 5000); }
+  catch (e) { if (w) w.close(); status(e.message || 'Couldn\'t build the PDF.', 6000); }
+};
+$('svgBtn').onclick = () => {
+  const it = files[cur]; if (!it.L) return;
+  const r = C.toSVG(it.outRes, { unit: it.unit, title: it.base, allVector: true, color: vecColor });
+  if (!r) return;
+  save(new Blob([r.svg], { type: 'image/svg+xml' }), it.base + '.svg');
+  status('Downloaded ' + it.base + '.svg (everything as vector lines)', 3500);
+};
+
+const drop = $('drop'), pick = $('pick');
+drop.onclick = () => pick.click();
+drop.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick.click(); } };
+pick.onchange = () => { if (pick.files.length) handle(pick.files); pick.value = ''; };
+
+// drag-over effect: a laser dot tracing a cut line around the window
+const fx = $('dropfx'); let depth = 0;
+const isFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+const looksOk = e => { // browsers hide file names while dragging; types are the only hint
+  const items = Array.from(e.dataTransfer.items || []).filter(i => i.kind === 'file');
+  return !items.length || items.some(i => !i.type || /dxf|dwg|acad|autocad/i.test(i.type));
+};
+function fxShow(e){
+  const m = 18, w = Math.max(0, innerWidth - 2*m), h = Math.max(0, innerHeight - 2*m);
+  for (const r of fx.querySelectorAll('rect')){ r.setAttribute('x', m); r.setAttribute('y', m); r.setAttribute('width', w); r.setAttribute('height', h); r.setAttribute('rx', 16); }
+  const ok = looksOk(e);
+  fx.classList.toggle('bad', !ok);
+  fx.querySelector('strong').textContent = ok ? 'Drop to convert' : 'That file won\'t work';
+  fx.querySelector('span').textContent = ok ? 'DXF or DWG, as many as you like' : 'Only .dxf and .dwg files can be converted';
+  fx.classList.add('on');
+}
+const fxHide = () => { depth = 0; fx.classList.remove('on'); };
+document.addEventListener('dragenter', e => { if (!isFiles(e)) return; e.preventDefault(); if (depth++ === 0) fxShow(e); });
+document.addEventListener('dragover', e => { e.preventDefault(); });
+document.addEventListener('dragleave', e => { if (!isFiles(e)) return; if (--depth <= 0) fxHide(); });
+document.addEventListener('drop', e => { e.preventDefault(); fxHide(); if (e.dataTransfer && e.dataTransfer.files.length) handle(e.dataTransfer.files); });
+})();
+</script>
+</body>
+</html>

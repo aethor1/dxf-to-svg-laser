@@ -1,0 +1,6 @@
+core.built.js
+index.min.html
+/index.html
+out/
+.netlify/
+node_modules/
