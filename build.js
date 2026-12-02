@@ -7,7 +7,8 @@ let core = fs.readFileSync(path.join(dir, 'core.js'), 'utf8').replace('__ACI__',
 fs.writeFileSync(path.join(dir, 'core.built.js'), core);
 const tpl = path.join(dir, 'page.html');
 if (fs.existsSync(tpl)) {
-  const html = fs.readFileSync(tpl, 'utf8').replace('/*__CORE__*/', () => core);
+  const anim = 'data:image/webp;base64,' + fs.readFileSync(path.join(dir, 'drop-anim.webp')).toString('base64'); // made by make_drop_anim.py
+  const html = fs.readFileSync(tpl, 'utf8').replace('/*__CORE__*/', () => core).replace('__DROPANIM__', anim);
   fs.writeFileSync(path.join(dir, 'index.html'), html);
   console.log('index.html', html.length, 'bytes');
 }

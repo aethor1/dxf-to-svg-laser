@@ -98,26 +98,22 @@ textarea.copy{position:fixed;left:-9999px}
 .lab{font-size:14px}
 #dropfx{position:fixed;inset:0;z-index:20;display:grid;place-items:center;background:rgba(23,37,31,.64);opacity:0;visibility:hidden;transition:opacity .18s,visibility .18s;pointer-events:none}
 #dropfx.on{opacity:1;visibility:visible}
-#dropfx svg{position:absolute;inset:0;width:100%;height:100%}
-#dropfx .ants{fill:none;stroke:rgba(255,255,255,.8);stroke-width:2;stroke-dasharray:12 9;animation:ants .9s linear infinite}
-#dropfx .kerf{fill:none;stroke:rgba(255,190,170,.9);stroke-width:2;stroke-dasharray:100 100;animation:kerf 2.4s linear infinite}
-#dropfx .beam{fill:none;stroke:#fff;stroke-width:5;stroke-linecap:round;stroke-dasharray:.6 99.4;filter:drop-shadow(0 0 4px #FF5A3C) drop-shadow(0 0 12px #FF3B1F) drop-shadow(0 0 22px #E8402A);animation:beam 2.4s linear infinite}
-@keyframes ants{to{stroke-dashoffset:-21}}
-@keyframes beam{from{stroke-dashoffset:.6}to{stroke-dashoffset:-99.4}}
-@keyframes kerf{from{stroke-dashoffset:100}to{stroke-dashoffset:0}}
+#dropfx::before{content:'';position:absolute;inset:18px;border:2px dashed rgba(255,255,255,.8);border-radius:16px}
+#dropfx.bad::before{border-color:rgba(255,255,255,.35)}
+/* the laser animation is a small looping image, so the browser isn't redrawing the whole window every frame */
+.dropanim{display:block;width:240px;height:150px;margin:0 auto 18px;border-radius:14px;background:#17251F}
+#dropfx:not(.on) .dropanim,#dropfx.bad .dropanim{display:none}
 .dropmsg{position:relative;text-align:center;color:#fff;padding:0 24px;transform:translateY(8px) scale(.97);transition:transform .25s cubic-bezier(.2,.8,.2,1)}
 #dropfx.on .dropmsg{transform:none}
 .dropmsg strong{display:block;font-stretch:120%;font-weight:800;font-size:clamp(30px,5.5vw,56px);line-height:1.05}
 .dropmsg span{display:block;margin-top:8px;color:rgba(255,255,255,.82)}
-#dropfx.bad .beam,#dropfx.bad .kerf{display:none}
-#dropfx.bad .ants{stroke:rgba(255,255,255,.35);animation:none}
 @media (max-width:760px){
   .panes,.bar{grid-template-columns:1fr}
   .view{height:300px}
   .layers{grid-template-columns:1fr}
   .drop{min-height:260px}
 }
-@media (prefers-reduced-motion:reduce){*{transition:none!important}#dropfx .ants,#dropfx .beam,#dropfx .kerf{animation:none}#dropfx .beam{display:none}#dropfx .kerf{stroke-dasharray:none}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}#dropfx .dropanim{display:none}}
 </style>
 </head>
 <body>
@@ -151,7 +147,7 @@ textarea.copy{position:fixed;left:-9999px}
           </div>
           <button class="linkish" id="allVec">Make everything vector</button>
         </div>
-        <div class="view out pick" id="vout"><button class="fitbtn" data-fit="vout">Fit</button><span class="hint" id="outHint">Click a part, or drag a box around several</span></div>
+        <div class="view out pick" id="vout"><button class="fitbtn" data-fit="vout">Fit</button><span class="hint" id="outHint">Click a part to switch it, or inside a raster outline to fill it</span></div>
       </div>
     </div>
     <div class="bar">
@@ -192,8 +188,7 @@ textarea.copy{position:fixed;left:-9999px}
 </div>
 <div id="status" role="status" aria-live="polite"></div>
 <div id="dropfx" aria-hidden="true">
-  <svg><rect class="ants"/><rect class="kerf" pathLength="100"/><rect class="beam" pathLength="100"/></svg>
-  <div class="dropmsg"><strong>Drop to convert</strong><span>DXF or DWG, as many as you like</span></div>
+  <div class="dropmsg"><img class="dropanim" src="__DROPANIM__" alt="" width="240" height="150"><strong>Drop to convert</strong><span>DXF or DWG, as many as you like</span></div>
 </div>
 <script>
 /*__CORE__*/
@@ -292,6 +287,7 @@ function render(keepView){
   it.inRes = inRes; it.outRes = outRes;
   it.L = C.layout(outRes, it.unit);
   if (!it.raster) it.raster = new Set(it.L ? it.L.objs.filter(allFill).map(o => o.id) : []); // solid hatches start as raster
+  if (!it.fillPts) it.fillPts = []; // clicks inside raster outlines, in drawing units
   btns.forEach(b => $(b).disabled = !it.L);
   showSVG('vin', inRes, it, true);
   showLaser(!!keepView);
@@ -338,7 +334,7 @@ function showSVG(id, res, it, isInput){
 function showLaser(keep){
   const it = files[cur], box = $('vout'), old = box.querySelector('svg'), L = it.L;
   if (!L){ old?.remove(); $('outMeta').textContent = ''; return; }
-  const rg = C.rasterGeom(L, it.raster);
+  const regs = regionsFor(it), rg = C.rasterGeom(L, it.raster, regs);
   const byCol = new Map();
   let nr = 0, nv = 0;
   for (const o of L.objs){
@@ -346,12 +342,12 @@ function showLaser(keep){
     nv++;
     for (const sh of o.shapes){ const c = vecColor(sh); if (!byCol.has(c)) byCol.set(c, []); byCol.get(c).push(...(sh.fill ? sh.subs.map(s => Object.assign({}, s, { closed: true })) : sh.lines)); }
   }
-  const strokes = C.pathD(rg.strokes.map(s => Object.assign({}, s, { closed: false })));
+  const strokes = C.pathD(rg.strokes);
   let s = `<svg xmlns="${NS}" viewBox="0 0 ${L.W} ${L.H}" preserveAspectRatio="xMidYMid meet"><style>`
     + '#vout .hl{vector-effect:non-scaling-stroke;fill:none}#vout .v{stroke-width:1.15px}'
     + '#vout .hov{stroke:#2E6A55;stroke-opacity:.6;stroke-width:7px;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}'
     + '#vout .box{fill:rgba(46,106,85,.13);stroke:#2E6A55;stroke-width:1.5px;stroke-dasharray:5 4;vector-effect:non-scaling-stroke}</style>'
-    + `<path fill="#141414" fill-rule="evenodd" d="${C.pathD(rg.fills)}"/>`
+    + rg.fills.map(g => `<path fill="#141414" fill-rule="evenodd" d="${C.pathD(g)}"/>`).join('')
     + `<path fill="none" stroke="#141414" stroke-width="${rg.lineW}" stroke-linecap="round" stroke-linejoin="round" d="${strokes}"/>`
     + `<path class="hl" stroke="#141414" stroke-width="1px" d="${strokes}"/>`;
   for (const [c, subs] of byCol) s += `<path class="hl v" stroke="${c}" d="${C.pathD(subs)}"/>`;
@@ -364,7 +360,7 @@ function showLaser(keep){
   old?.remove(); box.prepend(svg);
   attachZoom(box, svg, true);
   box._z.hover = null; box.classList.remove('onobj');
-  $('outMeta').textContent = nr ? nr.toLocaleString() + ' raster, ' + nv.toLocaleString() + ' vector' : nv.toLocaleString() + ' objects, all vector';
+  $('outMeta').textContent = nr ? nr.toLocaleString() + ' raster, ' + nv.toLocaleString() + ' vector' + (regs.length ? ', ' + regs.length + ' filled' : '') : nv.toLocaleString() + ' objects, all vector';
   $('dpiNote').textContent = nr ? 'Set the same resolution in Retina Engrave\'s raster settings.' : 'Only matters once something is marked raster.';
 }
 
@@ -374,26 +370,51 @@ function segDist(p, a, b){
   let t = l ? ((p[0]-a[0])*dx + (p[1]-a[1])*dy) / l : 0; t = Math.max(0, Math.min(1, t));
   return Math.hypot(p[0] - a[0] - t*dx, p[1] - a[1] - t*dy);
 }
-function inside(p, polys){
-  let c = false;
-  for (const P of polys) for (let i = 0, j = P.length - 1; i < P.length; j = i++)
-    if ((P[i][1] > p[1]) !== (P[j][1] > p[1]) && p[0] < (P[j][0]-P[i][0]) * (p[1]-P[i][1]) / (P[j][1]-P[i][1]) + P[i][0]) c = !c;
-  return c;
+function inside(p, polys){ return polys.filter(P => C.inPoly(p, P)).length % 2 === 1; }
+// outlines: every loop in the drawing, and the loops made only of raster lines (rebuilt when raster changes)
+function loopsFor(it){
+  if (!it._lp || it._lp.L !== it.L) it._lp = { L: it.L, al: C.loops(it.L, () => true), rl: null };
+  if (!it._lp.rl) it._lp.rl = C.loops(it.L, o => it.raster.has(o.id));
+  return it._lp;
 }
+const toL = (L, q) => [(q[0] - L.bb.x0) * L.k + L.pad, (L.bb.y1 - q[1]) * L.k + L.pad];
+const fromL = (L, p) => [(p[0] - L.pad) / L.k + L.bb.x0, L.bb.y1 - (p[1] - L.pad) / L.k];
+function regionAt(it, p){ const lp = loopsFor(it); return C.findRegion(lp.rl, lp.al, p); }
+function regionsFor(it){ // filled regions; a fill drops out if its outline isn't all raster any more
+  if (!it.L || !it.fillPts || !it.fillPts.length) return [];
+  const out = [], seen = new Set();
+  for (const q of it.fillPts){ const r = regionAt(it, toL(it.L, q)); if (r && r.outer && !seen.has(r.outer)){ seen.add(r.outer); out.push(r); } }
+  return out;
+}
+const regionD = r => C.pathD([r.outer.sub, ...r.holes.map(h => h.sub)]);
+// what's under the pointer: a line ({o}), the inside of a raster outline ({region}), or an outline that isn't all raster yet ({blocked})
 function hitTest(p, tol){
   const it = files[cur], L = it.L; let best = null, bd = tol, inObj = null, ia = Infinity;
   for (const o of L.objs){
     if (p[0] < o.x0-tol || p[0] > o.x1+tol || p[1] < o.y0-tol || p[1] > o.y1+tol) continue;
     for (const P of o.polys) for (let i = 1; i < P.length; i++){ const d = segDist(p, P[i-1], P[i]); if (d < bd){ bd = d; best = o; } }
-    if ((it.raster.has(o.id) || allFill(o)) && o.closedPolys.length && inside(p, o.closedPolys)){ const a = (o.x1-o.x0)*(o.y1-o.y0); if (a < ia){ ia = a; inObj = o; } }
+    if (allFill(o) && inside(p, o.closedPolys)){ const a = (o.x1-o.x0)*(o.y1-o.y0); if (a < ia){ ia = a; inObj = o; } }
   }
-  return best || inObj;
+  if (best) return { o: best };
+  const r = regionAt(it, p);
+  if (r && r.outer && !(inObj && ia < r.outer.area)) return { region: r };
+  if (inObj) return { o: inObj };
+  return r && r.blocked ? { blocked: true } : null;
 }
 function objD(o){ return C.pathD([].concat(...o.shapes.map(sh => sh.fill ? sh.subs : sh.lines))); }
 function setRaster(ids, on){
   const it = files[cur]; let changed = false;
   for (const id of ids){ if (on !== it.raster.has(id)){ on ? it.raster.add(id) : it.raster.delete(id); changed = true; } }
-  if (changed) showLaser(true);
+  if (!changed) return;
+  if (it._lp) it._lp.rl = null;
+  it.fillPts = it.fillPts.filter(q => { const r = regionAt(it, toL(it.L, q)); return r && r.outer; }); // fills whose outline lost a raster line go away
+  showLaser(true);
+}
+function toggleFill(p){
+  const it = files[cur], r = regionAt(it, p); if (!r || !r.outer) return;
+  const i = it.fillPts.findIndex(q => { const s = regionAt(it, toL(it.L, q)); return s && s.outer === r.outer; });
+  if (i >= 0) it.fillPts.splice(i, 1); else it.fillPts.push(fromL(it.L, p));
+  showLaser(true);
 }
 
 function attachZoom(box, svg, pick){
@@ -426,8 +447,8 @@ function attachZoom(box, svg, pick){
   box.addEventListener('pointermove', e => {
     if (!drag){
       if (!pick || mode === 'move' || !files[cur].L) return;
-      const v = realVB(), o = hitTest(toDoc(e, v), tolFor(v));
-      if (o !== z.hover){ z.hover = o; hov().setAttribute('d', o ? objD(o) : ''); box.classList.toggle('onobj', !!o); }
+      const v = realVB(), h = hitTest(toDoc(e, v), tolFor(v)), key = h && (h.o || (h.region && h.region.outer)) || null;
+      if (key !== z.hover){ z.hover = key; hov().setAttribute('d', h && h.o ? objD(h.o) : h && h.region ? regionD(h.region) : ''); box.classList.toggle('onobj', !!key); }
       return;
     }
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) drag.moved = true;
@@ -455,11 +476,14 @@ function attachZoom(box, svg, pick){
       const ids = files[cur].L.objs.filter(o => o.x0 >= x0 && o.x1 <= x1 && o.y0 >= y0 && o.y1 <= y1).map(o => o.id);
       if (ids.length) setRaster(ids, want); else status('Nothing fully inside that box. Drag it around the whole part.', 3000);
     } else { // click: toggle that part between raster and vector
-      const v = d.v, o = hitTest(toDoc(e, v), tolFor(v));
-      if (o){
-        setRaster([o.id], !files[cur].raster.has(o.id));
-        z.hover = o; hov().setAttribute('d', objD(o)); box.classList.add('onobj');
-      }
+      const v = d.v, p = toDoc(e, v), h = hitTest(p, tolFor(v));
+      if (h && h.o){
+        setRaster([h.o.id], !files[cur].raster.has(h.o.id));
+        z.hover = h.o; hov().setAttribute('d', objD(h.o)); box.classList.add('onobj');
+      } else if (h && h.region){
+        toggleFill(p);
+        const r = regionAt(files[cur], p); z.hover = r && r.outer; hov().setAttribute('d', r && r.outer ? regionD(r) : ''); box.classList.toggle('onobj', !!z.hover);
+      } else if (h && h.blocked) status('Make the whole outline raster first, then click inside it to fill it.', 3500);
     }
   });
   box.addEventListener('pointerleave', () => { if (!drag) clearHover(); });
@@ -473,10 +497,10 @@ $('mode').onclick = e => {
   const b = e.target.closest('button'); if (!b) return;
   mode = b.dataset.mode; pressSeg($('mode'), b);
   $('vout').classList.toggle('pick', mode !== 'move');
-  $('outHint').textContent = mode === 'move' ? 'Drag to move, scroll to zoom' : 'Click a part, or drag a box around several';
+  $('outHint').textContent = mode === 'move' ? 'Drag to move, scroll to zoom' : 'Click a part to switch it, or inside a raster outline to fill it';
 };
 $('dpi').onclick = e => { const b = e.target.closest('button'); if (!b) return; dpi = +b.dataset.dpi; pressSeg($('dpi'), b); };
-$('allVec').onclick = () => { const it = files[cur]; if (it.raster && it.raster.size){ it.raster.clear(); showLaser(true); } };
+$('allVec').onclick = () => { const it = files[cur]; if (it.raster && it.raster.size){ it.raster.clear(); it.fillPts = []; if (it._lp) it._lp.rl = null; showLaser(true); } };
 
 function drawChips(){
   const el = $('files'); el.innerHTML = '';
@@ -508,7 +532,7 @@ $('allOn').onclick = () => { const it = files[cur]; for (const k in it.hidden) i
 async function makePDF(){
   const it = files[cur];
   status(it.raster.size ? 'Rastering at ' + dpi + ' DPI...' : 'Building the PDF...'); await tick();
-  const r = await C.toPDF(it.L, { raster: it.raster, dpi, color: vecColor, title: it.base });
+  const r = await C.toPDF(it.L, { raster: it.raster, regions: regionsFor(it), dpi, color: vecColor, title: it.base });
   status('');
   return new Blob([r.bytes], { type: 'application/pdf' });
 }
@@ -549,8 +573,6 @@ const looksOk = e => { // browsers hide file names while dragging; types are the
   return !items.length || items.some(i => !i.type || /dxf|dwg|acad|autocad/i.test(i.type));
 };
 function fxShow(e){
-  const m = 18, w = Math.max(0, innerWidth - 2*m), h = Math.max(0, innerHeight - 2*m);
-  for (const r of fx.querySelectorAll('rect')){ r.setAttribute('x', m); r.setAttribute('y', m); r.setAttribute('width', w); r.setAttribute('height', h); r.setAttribute('rx', 16); }
   const ok = looksOk(e);
   fx.classList.toggle('bad', !ok);
   fx.querySelector('strong').textContent = ok ? 'Drop to convert' : 'That file won\'t work';

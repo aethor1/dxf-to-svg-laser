@@ -914,36 +914,82 @@ function revSub(sub) {
   for (let i = sub.segs.length - 1; i >= 0; i--) { const g = sub.segs[i], to = pts[i]; segs.push(g[0] === 'L' ? ['L', to[0], to[1]] : ['C', g[3], g[4], g[1], g[2], to[0], to[1]]); }
   return { s: pts[pts.length - 1], segs, closed: false };
 }
-// Raster parts: closed shapes (and open pieces that chain into loops) get filled, the rest are drawn as lines.
-const RASTER_LINE = 0.01; // inches
-function rasterGeom(L, ras) {
-  const fills = [], strokes = [], open = [];
-  for (const o of L.objs) if (ras.has(o.id)) for (const sh of o.shapes) {
-    if (sh.text) { strokes.push(...sh.lines); continue; }
-    for (const sub of sh.subs) (sub.closed || sh.fill ? fills : open).push(sub);
-  }
+// Join open pieces end to end. Returns closed loops (with the object ids they're made of) and the leftover open chains.
+function chainPieces(pieces) {
   const tol = 5e-4, cell = p => [Math.round(p[0] / tol), Math.round(p[1] / tol)];
   const near = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]) < tol * 1.5;
-  const items = [], idx = new Map();
-  for (const sub of open) {
-    if (!sub.segs.length) continue;
+  const loops = [], rest = [], items = [], idx = new Map();
+  for (const pc of pieces) {
+    const sub = pc.sub; if (!sub.segs.length) continue;
     const a = sub.s, b = endOf(sub);
-    if (near(a, b)) { fills.push(sub); continue; }
-    const it = { sub, a, b, used: false }; items.push(it);
+    if (near(a, b)) { loops.push({ sub: Object.assign({}, sub, { closed: true }), ids: [pc.id] }); continue; }
+    const it = { sub, id: pc.id, a, b, used: false }; items.push(it);
     for (const p of [a, b]) { const c = cell(p).join(); if (!idx.has(c)) idx.set(c, []); idx.get(c).push(it); }
   }
   const find = p => { const [cx, cy] = cell(p); for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) { const l = idx.get((cx + dx) + ',' + (cy + dy)); if (l) for (const it of l) if (!it.used && (near(it.a, p) || near(it.b, p))) return it; } return null; };
   for (const it of items) {
     if (it.used) continue; it.used = true;
-    const chain = [it.sub]; const start = it.a; let end = it.b, closed = false;
+    const chain = [it.sub], ids = [it.id]; const start = it.a; let end = it.b, closed = false;
     for (let g = 0; g < 1e6; g++) {
       if (chain.length > 1 && near(end, start)) { closed = true; break; }
       const c = find(end); if (!c) break;
-      c.used = true; const rev = !near(c.a, end); chain.push(rev ? revSub(c.sub) : c.sub); end = rev ? c.a : c.b;
+      c.used = true; ids.push(c.id); const rev = !near(c.a, end); chain.push(rev ? revSub(c.sub) : c.sub); end = rev ? c.a : c.b;
     }
-    if (closed) fills.push({ s: chain[0].s, segs: [].concat(...chain.map(c => c.segs)), closed: true });
-    else strokes.push(...chain);
+    if (closed) loops.push({ sub: { s: chain[0].s, segs: [].concat(...chain.map(c => c.segs)), closed: true }, ids });
+    else rest.push(...chain);
   }
+  return { loops, rest };
+}
+function inPoly(p, P) {
+  let c = false;
+  for (let i = 0, j = P.length - 1; i < P.length; j = i++)
+    if ((P[i][1] > p[1]) !== (P[j][1] > p[1]) && p[0] < (P[j][0] - P[i][0]) * (p[1] - P[i][1]) / (P[j][1] - P[i][1]) + P[i][0]) c = !c;
+  return c;
+}
+// Every closed outline made by the objects keep() accepts: closed shapes plus open pieces that chain into loops.
+function loops(L, keep) {
+  const out = [], open = [];
+  for (const o of L.objs) if (keep(o)) for (const sh of o.shapes) {
+    if (sh.text || sh.fill) continue;
+    for (const sub of sh.subs) { if (!sub.segs.length) continue; if (sub.closed) out.push({ sub, ids: [o.id] }); else open.push({ sub, id: o.id }); }
+  }
+  out.push(...chainPieces(open).loops);
+  for (const l of out) {
+    const P = l.poly = flattenSub(l.sub, 16);
+    let a = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0, j = P.length - 1; i < P.length; j = i++) {
+      a += (P[j][0] + P[i][0]) * (P[j][1] - P[i][1]);
+      const q = P[i]; if (q[0] < x0) x0 = q[0]; if (q[0] > x1) x1 = q[0]; if (q[1] < y0) y0 = q[1]; if (q[1] > y1) y1 = q[1];
+    }
+    Object.assign(l, { area: Math.abs(a) / 2, x0, y0, x1, y1 });
+  }
+  return out.filter(l => l.area > 1e-9);
+}
+// The region a click lands in. rl = loops of raster lines, al = loops of everything.
+// { outer, holes } when the smallest outline around p is all raster, { blocked: true } when it isn't, null when p isn't inside anything.
+function findRegion(rl, al, p) {
+  const has = (l, q) => q[0] >= l.x0 && q[0] <= l.x1 && q[1] >= l.y0 && q[1] <= l.y1 && inPoly(q, l.poly);
+  const smaller = (a, b) => a.area < b.area * (1 - 1e-3);
+  let outer = null, tight = null;
+  for (const l of rl) if ((!outer || l.area < outer.area) && has(l, p)) outer = l;
+  for (const l of al) if ((!tight || l.area < tight.area) && has(l, p)) tight = l;
+  if (!outer) return tight ? { blocked: true } : null;
+  if (tight && smaller(tight, outer)) return { blocked: true };
+  const samples = l => { const P = l.poly, n = P.length; return [P[0], P[Math.floor(n / 3)], P[Math.floor(2 * n / 3)]]; };
+  const within = (c, o) => c.x0 >= o.x0 && c.x1 <= o.x1 && c.y0 >= o.y0 && c.y1 <= o.y1 && samples(c).filter(q => inPoly(q, o.poly)).length >= 2;
+  const kids = [];
+  for (const c of al) if (smaller(c, outer) && within(c, outer) && !kids.some(k => Math.abs(k.area - c.area) < c.area * 1e-3 && Math.abs(k.x0 - c.x0) < 1e-3 && Math.abs(k.y0 - c.y0) < 1e-3)) kids.push(c);
+  const holes = kids.filter(c => !kids.some(d => d !== c && smaller(c, d) && within(c, d)));
+  return { outer, holes };
+}
+// Raster parts: their lines are engraved as lines. Solid fills, and regions the user clicked inside, are filled.
+const RASTER_LINE = 0.01; // inches
+function rasterGeom(L, ras, regions) {
+  const fills = [], strokes = [];
+  for (const o of L.objs) if (ras.has(o.id)) for (const sh of o.shapes) {
+    if (sh.fill && !sh.text) fills.push(sh.subs); else strokes.push(...sh.lines);
+  }
+  for (const r of regions || []) fills.push([r.outer.sub, ...r.holes.map(h => h.sub)]);
   return { fills, strokes, lineW: RASTER_LINE };
 }
 const n3 = v => { const s = (Math.round(v * 1e4) / 1e4).toString(); return s === '-0' ? '0' : s; };
@@ -965,13 +1011,13 @@ function subBounds(subs, grow) {
 const tickP = () => new Promise(r => setTimeout(r, 0));
 // Render raster geometry to a 1-bit bitmap (rows packed MSB first, 1 = white) in tiles, so 1000 DPI stays within canvas limits.
 async function rasterImage(rg, dpi, page) {
-  const b = subBounds(rg.fills.concat(rg.strokes), rg.lineW); if (!b) return null;
+  const b = subBounds([].concat(...rg.fills, rg.strokes), rg.lineW); if (!b) return null;
   if (page) { const x1 = Math.min(page.W, b.x + b.w), y1 = Math.min(page.H, b.y + b.h); b.x = Math.max(0, b.x); b.y = Math.max(0, b.y); b.w = x1 - b.x; b.h = y1 - b.y; } // keep the image on the page
   const pw = Math.max(1, Math.ceil(b.w * dpi)), ph = Math.max(1, Math.ceil(b.h * dpi));
   if (pw * ph > 600e6) throw new Error('The raster part is too big for ' + dpi + ' DPI. Pick a lower DPI.');
   const rowB = Math.ceil(pw / 8), bits = new Uint8Array(rowB * ph).fill(255);
   const mkPath = subs => { const p = new Path2D(); for (const s of subs) { p.moveTo(s.s[0], s.s[1]); for (const g of s.segs) g[0] === 'L' ? p.lineTo(g[1], g[2]) : p.bezierCurveTo(g[1], g[2], g[3], g[4], g[5], g[6]); if (s.closed) p.closePath(); } return p; };
-  const fillP = mkPath(rg.fills), strokeP = mkPath(rg.strokes.map(s => Object.assign({}, s, { closed: false })));
+  const fillPs = rg.fills.map(mkPath), strokeP = mkPath(rg.strokes);
   const TW = 4096, TH = 2048, cv = document.createElement('canvas');
   cv.width = Math.min(TW, pw); cv.height = Math.min(TH, ph);
   const cx = cv.getContext('2d', { willReadFrequently: true });
@@ -980,7 +1026,7 @@ async function rasterImage(rg, dpi, page) {
     cx.setTransform(1, 0, 0, 1, 0, 0); cx.fillStyle = '#fff'; cx.fillRect(0, 0, cv.width, cv.height);
     cx.setTransform(dpi, 0, 0, dpi, -b.x * dpi - tx, -b.y * dpi - ty);
     cx.fillStyle = '#000'; cx.strokeStyle = '#000'; cx.lineWidth = rg.lineW; cx.lineCap = cx.lineJoin = 'round';
-    if (rg.fills.length) cx.fill(fillP, 'evenodd');
+    for (const fp of fillPs) cx.fill(fp, 'evenodd');
     if (rg.strokes.length) cx.stroke(strokeP);
     const px = cx.getImageData(0, 0, w, h).data;
     for (let y = 0; y < h; y++) {
@@ -997,18 +1043,18 @@ async function deflate(u8) {
   return new Uint8Array(await new Response(s).arrayBuffer());
 }
 function hexRGB(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255].map(v => n3(v / 255)).join(' '); }
-// o: { raster: Set of object ids, dpi, color: shape => '#rrggbb', title, rasterAs: 'image' | 'fill' }
+// o: { raster: Set of object ids, regions: filled regions from findRegion, dpi, color: shape => '#rrggbb', title, rasterAs: 'image' | 'fill' }
 async function toPDF(L, o) {
   const PT = 72, n = v => (Math.round(v * 1000) / 1000).toString();
   const X = x => n(x * PT), Y = y => n((L.H - y) * PT);
   const sp = sub => { let s = X(sub.s[0]) + ' ' + Y(sub.s[1]) + ' m\n'; for (const g of sub.segs) s += g[0] === 'L' ? X(g[1]) + ' ' + Y(g[2]) + ' l\n' : X(g[1]) + ' ' + Y(g[2]) + ' ' + X(g[3]) + ' ' + Y(g[4]) + ' ' + X(g[5]) + ' ' + Y(g[6]) + ' c\n'; if (sub.closed) s += 'h\n'; return s; };
-  const rg = rasterGeom(L, o.raster);
+  const rg = rasterGeom(L, o.raster, o.regions);
   const parts = []; let img = null;
   if (rg.fills.length || rg.strokes.length) {
     if (o.rasterAs === 'fill') {
       parts.push('0 g 0 G ' + n(rg.lineW * PT) + ' w 1 J 1 j\n');
-      if (rg.fills.length) parts.push(rg.fills.map(sp).join('') + 'f*\n');
-      if (rg.strokes.length) parts.push(rg.strokes.map(s => sp(Object.assign({}, s, { closed: false }))).join('') + 'S\n');
+      for (const g of rg.fills) parts.push(g.map(sp).join('') + 'f*\n');
+      if (rg.strokes.length) parts.push(rg.strokes.map(sp).join('') + 'S\n');
     } else {
       img = await rasterImage(rg, o.dpi || 500, L);
       if (img) parts.push('q ' + n(img.w * PT) + ' 0 0 ' + n(img.h * PT) + ' ' + X(img.x) + ' ' + n((L.H - img.y - img.h) * PT) + ' cm /Im1 Do Q\n');
@@ -1048,5 +1094,5 @@ async function toPDF(L, o) {
   return { bytes: out, raster: img ? { pw: img.pw, ph: img.ph } : null };
 }
 
-G.CAD2SVG = { parseDXF, extract, toSVG, bbox, guessUnits, flattenSub, UNIT_TO, hdr, layout, rasterGeom, pathD, toPDF, RASTER_LINE };
+G.CAD2SVG = { parseDXF, extract, toSVG, bbox, guessUnits, flattenSub, UNIT_TO, hdr, layout, loops, findRegion, inPoly, rasterGeom, pathD, toPDF, RASTER_LINE };
 })(typeof window !== 'undefined' ? window : globalThis);
